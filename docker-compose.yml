@@ -1,0 +1,58 @@
+# Project name is fixed so container, network and volume names do not depend on the folder name.
+name: fleetpulse
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fleet
+      POSTGRES_PASSWORD: fleet
+      POSTGRES_DB: fleet
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "55432:5432"          # for psql during triage; not needed by the services
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fleet -d fleet"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://fleet:fleet@db:5432/fleet
+      OFFLINE_AFTER_SECONDS: "300"
+      CLOCK_MAX_PAST_SECONDS: "86400"
+      CLOCK_MAX_FUTURE_SECONDS: "300"
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  simulator:
+    build: ./simulator
+    environment:
+      INGEST_URL: http://api:8000/ingest
+      NUM_BUSES: "200"
+      SILENT_BUS: bus-017
+      SILENT_AFTER_SECONDS: "120"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+
+# A fixed subnet, so `up` works even when Docker's default address pools are
+# exhausted or shadowed by a VPN route. Override with FLEET_SUBNET if it clashes.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${FLEET_SUBNET:-172.29.50.0/24}
